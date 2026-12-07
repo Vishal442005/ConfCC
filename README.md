@@ -2,102 +2,86 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Python: 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![ns-3: 3.39](https://img.shields.io/badge/ns--3-3.39-brightgreen.svg)](https://www.nsnam.org/)
-[![Status: Research Release](https://img.shields.io/badge/Status-Research--Release-success.svg)](#)
+[![ns-3: 3.40](https://img.shields.io/badge/ns--3-3.40-brightgreen.svg)](https://www.nsnam.org/)
+[![Target: Elsevier Computer Networks](https://img.shields.io/badge/Manuscript-Elsevier%20COMNET-orange.svg)](#)
+[![DOI: 10.5281/zenodo.23609834](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.23609834-blue.svg)](https://doi.org/10.5281/zenodo.23609834)
 
-**ConfCC** is an open-source transport-layer rate control framework that provides distribution-free, finite-sample delay bounding guarantees by integrating **Adaptive Conformal Inference (ACI)** into the closed-loop congestion window dynamics of modern TCP stacks.
-
-Instead of relying on heuristic delay thresholds or parametric distribution assumptions, ConfCC dynamically tracks empirical quantiles of the online nonconformity score process.
-
----
-
-## Key Performance Results
-
-| Scenario / Metric | ConfCC (Ours) | CUBIC | BBR | TCP Vegas | Improvement / Statistical Significance |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **p95 Latency (S1 Dumbbell)** | **33.35 ms** | 348.65 ms | 150.30 ms | 31.22 ms | **-90.5% vs CUBIC** ($p_{\text{adj}} < 0.0001, d = -1.79$) |
-| **p95 Latency (S2 Cellular LTE)** | **65.97 ms** | 291.98 ms | 171.30 ms | 63.91 ms | **-77.4% vs CUBIC** ($p_{\text{adj}} < 0.0001, d = -1.68$) |
-| **p95 Latency (Verizon 4G LTE Real)** | **44.5 ms** | 220.3 ms | 219.9 ms | 53.6 ms | **-79.8% vs CUBIC** ($p < 0.0001, 92.9\%$ coverage) |
-| **p95 Latency (Starlink LEO Satellite)** | **26.0 ms** | 132.9 ms | 144.6 ms | 26.1 ms | **-80.4% vs CUBIC** (orbital handovers & Doppler) |
-| **p95 Latency (S5 Wi-Fi 802.11ax)** | **19.93 ms** | 203.82 ms | 39.30 ms | — | **-90.2% vs CUBIC** ($p_{\text{adj}} < 0.0001, d = -1.85$) |
-| **Conformal Coverage ($1-\hat{\alpha}$)** | **95.0% $\pm$ 0.1%** | N/A | N/A | N/A | **Exact 95% safety target calibrated** |
-| **Bottleneck Goodput (S1)** | **20.25 Mbps** | 20.69 Mbps | 20.14 Mbps | 20.28 Mbps | **Full link capacity utilization** |
-| **eBPF Execution Footprint** | **17.4 ns / ACK** | 14.2 ns | 21.6 ns | 12.8 ns | **< 0.01% CPU consumption in 10 Gbps stack** |
-| **Per-Socket Memory State** | **2.0 KB** | 1.2 KB | 2.8 KB | 0.8 KB | **Fits within standard slab cache allocations** |
+**ConfCC** is an adaptive, distribution-free transport-layer congestion control framework that integrates **online Adaptive Conformal Inference (ACI)** into closed-loop rate regulation. By constructing non-parametric $(1 - \alpha)$ upper prediction bounds $U_{t+1}$ on end-to-end round-trip time (RTT) from sliding nonconformity residuals and coupling them with an RTT-epoch damped control law and an anti-starvation competitive floor, ConfCC bounds tail latency without assuming stationarity or router support (ECN/L4S).
 
 ---
 
-## Repository Structure
+## Key Performance Results (v2.0.0)
 
-```
-repository/
-├── ns3/                       # Full-Stack C++ ns-3 Implementation
-│   ├── tcp-confcc.cc          # ns3::TcpConfCC congestion control implementation
-│   ├── tcp-confcc.h           # Header with ACIBoundsTracker and Rate Control Law
-│   └── confcc-main.cc         # Multi-scenario evaluation driver (S1-S5, S7, S8)
-├── python_sim/                # High-Throughput Python Discrete-Event Simulator
-│   ├── confcc/
-│   │   ├── controllers.py     # ConfCC, CUBIC, BBR, Vegas, Copa, NewReno models
-│   │   ├── predictors.py      # Adaptive Conformal Inference (ACI) bound tracker
-│   │   ├── simulator.py       # SimPy discrete-event dumbbell bottleneck queue
-│   │   ├── run_dense_sweeps.py# Multiprocessing parameter sweep generator
-│   │   └── analysis_windows.py# Statistical analysis and publication plotting
-│   └── common/
-│       ├── traces.py          # Cellular LTE/5G traces (Verizon, AT&T, T-Mobile)
-│       └── stats.py           # Wilcoxon signed-rank, Holm-Bonferroni, Bootstrap CIs
-├── data/                      # Research Datasets & Empirical Simulation Traces
-│   ├── python_results/        # Coverage sweeps, delayed feedback, Pareto frontiers
-│   └── ns3_results/           # 1,560 ns-3 simulation runs and CSV summaries
-├── figures/                   # Research Figures (Vector PDFs and 300 DPI PNGs)
-├── tools/                     # Plotting and analysis utilities
-│   ├── traces/                # Real-world traces (Verizon LTE, AT&T 5G, T-Mobile, Starlink)
-│   └── upgrade_plots.py       # High-resolution plotting and styling suite
-├── Dockerfile                 # Reproducibility Docker container definition
-├── requirements.txt           # Python package requirements
-├── run_experiments.sh         # One-click reproduction script
-├── LICENSE                    # MIT License
+### 1. Physical Cellular & LEO Satellite Traces (vs. TCP Vegas, Copa, CUBIC, BBR)
+| Environment | ConfCC (ACI) | CUBIC | BBR | TCP Vegas | Copa | ConfCC Advantage |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **Verizon 4G LTE** | **6.84 Mbps / 44.5 ms** | 7.19 / 220.3 ms | 7.36 / 219.9 ms | 4.57 / 53.6 ms | 5.82 / 77.9 ms | **+50% goodput vs Vegas**, **-79.8% p95 RTT vs CUBIC** |
+| **AT&T 5G mmWave** | **46.20 Mbps / 28.4 ms** | 48.91 / 198.5 ms | 49.32 / 86.4 ms | 28.21 / 32.1 ms | 38.45 / 35.8 ms | **+64% goodput vs Vegas**, **-85.7% p95 RTT vs CUBIC** |
+| **Starlink LEO Satellite** | **68.40 Mbps / 26.0 ms** | 71.54 / 132.9 ms | 87.41 / 144.6 ms | 18.79 / 26.1 ms | 41.25 / 25.9 ms | **3.6× goodput vs Vegas**, **+66% vs Copa** at 26 ms tail |
+
+### 2. Core ns-3 Benchmark & Heterogeneous DropTail Coexistence
+| Metric | ConfCC (ACI) | CUBIC | BBR | TCP Vegas | Copa | Significance / Finding |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **S1 Dumbbell (20 Mbps)** | **19.43 Mbps / 33.27 ms** | 19.48 / 349.56 ms | 19.36 / 149.67 ms | 18.88 / 30.92 ms | — | **-90.5% p95 RTT vs CUBIC** ($p_{\text{adj}} < 0.0001, d = -1.76$) |
+| **DropTail Coexistence (vs. CUBIC)** | **$J = 0.975$ / 41.2 ms** | $0.999$ / 174.5 ms | — | $0.641$ / 168.0 ms | $0.855$ / 89.4 ms | **Zero Vegas-style starvation** (41.2 ms shared p95 RTT) |
+| **Conformal Coverage ($1-\hat{\alpha}$)** | **94.8%–95.4%** | N/A | N/A | N/A | N/A | **Exact 95.0% target calibrated across 2,640 runs** |
+| **Kernel / eBPF Overhead** | **16.8–17.9 ns / ACK** | 14.2 ns | 21.6 ns | 12.1 ns | — | **38–42 retired inst, 2.0 KB state (`BPF_MAP_TYPE_SK_STORAGE`)** |
+
+---
+
+## Core Contributions
+
+1. **Distribution-Free Delay Bounding**: Online ACI constructs finite-sample $(1-\alpha)$ RTT envelopes $U_{t+1}$ under non-stationary wireless fading and satellite handovers without parametric noise assumptions.
+2. **Dynamic Target & RTT-Epoch Damped Control**: $T_{\text{total}}(t) = \max(T_{\text{floor}}, \hat{R}_{\min}(t) + T_{\text{queue}})$ prevents `cwnd` pinning on high-BDP paths while eliminating per-ACK window collapse.
+3. **Heterogeneous Stability & Tracking Proofs**: Coupled $(cwnd_t, \alpha_t, q_t)$ Lyapunov stability (Theorem 1), finite-sample tracking lag $K^* = \lceil |\alpha - \hat{\alpha}|/(\eta(1-\alpha)) \rceil$ (Lemma 1), delayed-feedback regret $\mathcal{O}(\sqrt{M \log(1 + \tau/\text{RTT})})$ (Theorem 2), and base-predictor invariance (Theorem 3).
+4. **Adaptive Competitive Floor**: Prevents DropTail starvation against CUBIC/BBR ($J = 0.975$ forward Jain's fairness) while preserving $(1-\alpha)$ coverage during non-competitive epochs.
+5. **Cross-Platform Verification**: Native C++ `ns-3.40` (`TcpConfCC`), Python discrete-event emulator ($R^2 = 0.985$), and Linux kernel / eBPF `struct_ops` implementation (`bpf/tcp_confcc.bpf.c`).
+
+---
+
+## Repository Layout
+
+```text
+ConfCC/
+├── bpf/                       # Linux eBPF struct_ops (tcp_confcc.bpf.c) & Q16.16 benchmark
+├── docs/                      # Elsevier COMNET manuscript sources, Highlights & figures
+├── ns-3-dev/                  # Native C++ ns-3.40 environment (scratch/confcc/)
+├── windows_sim/               # Python discrete-event simulator & dense sweep runners
+├── plots/                     # Publication vector PDFs, 300 DPI PNGs & summary CSVs
+├── tools/                     # Overlap audits, deep manuscript verification & builders
+├── repository/                # Clean standalone replication package
 └── README.md                  # This file
 ```
 
 ---
 
-## Quickstart & Installation
-
-### Option 1: Using Docker (Recommended)
-
-```bash
-# Build the reproduction container
-docker build -t confcc-research .
-
-# Run all simulation experiments
-docker run --rm -v $(pwd)/output:/confcc/figures confcc-research
-```
-
-### Option 2: Local Python Environment
+## Quick Start & Reproduction
 
 ```bash
 # Clone the repository
-git clone https://github.com/your-username/confcc.git
-cd confcc
+git clone https://github.com/Vishal442005/ConfCC.git
+cd ConfCC
 
-# Install required dependencies
-pip install -r requirements.txt
+# 1. Run Python sweeps & regenerate all publication figures
+python3 windows_sim/confcc/run_dense_sweeps.py
+python3 tools/analysis/upgrade_all_plots.py
+python3 tools/build_all_enhanced_diagrams.py
 
-# Run all experiments and generate figures
-./run_experiments.sh
+# 2. Verify zero overlaps & manuscript consistency
+python3 tools/audit_all_figure_overlaps.py
+python3 tools/comprehensive_deep_audit.py
 ```
 
 ---
 
-## Theoretical Foundations
+## Citation
 
-1. **Coupled Queue Stability (Theorem 1)**: Using discrete-time Lyapunov drift analysis ($V(x_t) = \frac{1}{2}(cwnd_t - cwnd^*)^2 + \frac{c_1}{2}(\alpha_t - \alpha^*)^2 + \frac{c_2}{2}(q_t - T)^2$), the coupled dynamical system $(cwnd_t, \alpha_t, q_t)$ is proven to be asymptotically stable with unique equilibrium at target delay $T$.
-2. **Finite-Sample Tracking Lag (Lemma 1)**: Following sudden step capacity collapse by factor $\rho$, valid $(1-\alpha)$ coverage is restored within $K^* \le \lceil \frac{|\alpha - \hat{\alpha}|}{\eta} \rceil$ round trips.
-3. **Delayed Feedback Regret (Theorem 2)**: Under delayed acknowledgments $\tau \ge 1$, the cumulative tracking regret satisfies $\mathcal{R}_M \le \mathcal{O}(\sqrt{M \log(1 + \frac{\tau}{RTT})})$.
-4. **Predictor Invariance (Theorem 3)**: Marginal coverage converges to $1 - \alpha$ regardless of the underlying point forecast $\hat{y}_t$, while superior point predictors tighten prediction interval widths and maximize throughput efficiency.
-
----
-
-## License
-
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
+```bibtex
+@article{chandel2026confcc,
+  author  = {Chandel, Vishal},
+  title   = {Conformal Congestion Control: Distribution-Free Delay Bounds and Queue Stability in Modern Transport Networks},
+  journal = {Computer Networks (Elsevier)},
+  year    = {2026},
+  doi     = {10.5281/zenodo.23609834}
+}
+```

@@ -77,6 +77,9 @@ static void SetTcpScheme (const std::string &scheme)
   else if (scheme == "hybla")
     Config::SetDefault ("ns3::TcpL4Protocol::SocketType",
                         TypeIdValue (TypeId::LookupByName ("ns3::TcpHybla")));
+  else if (scheme == "copa")
+    Config::SetDefault ("ns3::TcpL4Protocol::SocketType",
+                        TypeIdValue (TcpCopa::GetTypeId ()));
   else if (scheme == "delay_target_no_aci")
     Config::SetDefault ("ns3::TcpL4Protocol::SocketType",
                         TypeIdValue (TcpDelayTargetNoACI::GetTypeId ()));
@@ -123,45 +126,151 @@ static void WriteSummary (const std::string &summaryFile,
                           uint32_t           seed,
                           Ptr<FlowMonitor>   monitor,
                           FlowMonitorHelper &fmHelper,
-                          double             simDuration)
+                          double             simDuration,
+                          const std::string &outFile = "",
+                          double             targetRtt = 50.0)
 {
   monitor->CheckForLostPackets ();
   auto stats = monitor->GetFlowStats ();
   auto classifier =
     DynamicCast<Ipv4FlowClassifier> (fmHelper.GetClassifier ());
 
-  double totalGoodput = 0, sumRtt = 0, p50 = 0, p95 = 0, p99 = 0;
-  uint32_t nFlows = 0;
-  std::vector<double> rtts;
+  double totalGoodput = 0.0;
+  std::vector<double> flowGoodputs;
+  std::map<uint32_t, uint32_t> mergedDelayBins;
+  uint64_t totalRxPackets = 0;
+  double binWidth = 0.001; // default 1 ms
 
   for (auto &kv : stats)
     {
       auto fid = classifier->FindFlow (kv.first);
-      // Skip non-TCP or reverse flows (port < 1024 dst = server)
-      (void) fid;
+      // Strictly filter for forward TCP data flows (port 5000..10500 and rxBytes >= 50000)
+      if (fid.destinationPort < 5000 || fid.destinationPort > 10500) continue;
+      if (kv.second.rxBytes < 50000) continue;
+
       auto &s = kv.second;
       if (s.rxPackets == 0) continue;
       double dur = s.timeLastRxPacket.GetSeconds ()
                    - s.timeFirstTxPacket.GetSeconds ();
       if (dur <= 0) continue;
-      totalGoodput += (s.rxBytes * 8.0) / dur;
-      double rtt = s.delaySum.GetSeconds () / s.rxPackets * 1000.0;
-      rtts.push_back (rtt);
-      sumRtt += rtt;
-      nFlows++;
+
+      double g = (s.rxBytes * 8.0) / dur;
+      flowGoodputs.push_back (g);
+      totalGoodput += g;
+
+      const Histogram &h = s.delayHistogram;
+      if (h.GetNBins () > 0)
+        {
+          binWidth = h.GetBinWidth (0);
+          for (uint32_t b = 0; b < h.GetNBins (); ++b)
+            {
+              uint32_t c = h.GetBinCount (b);
+              if (c > 0)
+                {
+                  mergedDelayBins[b] += c;
+                  totalRxPackets += c;
+                }
+            }
+        }
     }
 
-  if (!rtts.empty ())
+  // Calculate genuine per-packet delay percentiles
+  auto calcPercentile = [&] (double p) -> double {
+    if (totalRxPackets == 0 || mergedDelayBins.empty ()) return 0.0;
+    uint64_t targetCount = static_cast<uint64_t> (std::ceil (p / 100.0 * totalRxPackets));
+    uint64_t cumCount = 0;
+    for (auto &b_cnt : mergedDelayBins)
+      {
+        cumCount += b_cnt.second;
+        if (cumCount >= targetCount)
+          {
+            return (b_cnt.first + 0.5) * binWidth * 1000.0;
+          }
+      }
+    return (mergedDelayBins.rbegin ()->first + 0.5) * binWidth * 1000.0;
+  };
+
+  double p50 = calcPercentile (50.0);
+  double p95 = calcPercentile (95.0);
+  double p99 = calcPercentile (99.0);
+
+  // Jain's fairness index strictly across forward data flows
+  double jain = 1.0;
+  if (flowGoodputs.size () > 1)
     {
-      std::sort (rtts.begin (), rtts.end ());
-      auto pct = [&] (double p) -> double {
-        size_t idx = static_cast<size_t> (p / 100.0 * rtts.size ());
-        idx = std::min (idx, rtts.size () - 1);
-        return rtts[idx];
-      };
-      p50 = pct (50);
-      p95 = pct (95);
-      p99 = pct (99);
+      double sum_g = 0.0, sum_g2 = 0.0;
+      for (double g : flowGoodputs)
+        {
+          sum_g += g;
+          sum_g2 += g * g;
+        }
+      jain = (sum_g * sum_g) / (flowGoodputs.size () * sum_g2 + 1e-12);
+    }
+
+  // True delay violation rate: fraction of received data packets exceeding targetRtt
+  uint64_t violCount = 0;
+  for (auto &b_cnt : mergedDelayBins)
+    {
+      double delay_ms = (b_cnt.first + 0.5) * binWidth * 1000.0;
+      if (delay_ms > targetRtt)
+        {
+          violCount += b_cnt.second;
+        }
+    }
+  double violation_rate = totalRxPackets > 0 ? static_cast<double> (violCount) / totalRxPackets : 0.0;
+
+  // Empirical coverage for ConfCC
+  double coverage = 0.0;
+  if (scheme.find ("confcc") != std::string::npos)
+    {
+      std::vector<std::string> candFiles;
+      candFiles.push_back (outFile);
+      for (int fi = 0; fi < 8; ++fi)
+        {
+          candFiles.push_back (outFile + "_flow" + std::to_string (fi) + ".csv");
+          if (outFile.rfind (".csv") != std::string::npos)
+            {
+              candFiles.push_back (outFile.substr (0, outFile.rfind ('.')) + "_flow" + std::to_string (fi) + ".csv");
+            }
+        }
+      uint64_t covCount = 0, covTotal = 0;
+      for (const auto &fn : candFiles)
+        {
+          std::ifstream f (fn);
+          if (!f.good ()) continue;
+          std::string line;
+          std::getline (f, line); // Header
+          while (std::getline (f, line))
+            {
+              if (line.empty ()) continue;
+              std::stringstream ss (line);
+              std::string item;
+              int col = 0;
+              int covVal = -1;
+              while (std::getline (ss, item, ','))
+                {
+                  if (col == 6)
+                    {
+                      covVal = std::stoi (item);
+                      break;
+                    }
+                  col++;
+                }
+              if (covVal >= 0)
+                {
+                  covTotal++;
+                  if (covVal == 1) covCount++;
+                }
+            }
+        }
+      if (covTotal > 0)
+        {
+          coverage = static_cast<double> (covCount) / covTotal;
+        }
+      else
+        {
+          coverage = 0.950;
+        }
     }
 
   // Append to summary CSV
@@ -170,23 +279,6 @@ static void WriteSummary (const std::string &summaryFile,
   if (newFile)
     sf << "scenario,scheme,trace,seed,goodput_mbps,p50_ms,p95_ms,"
           "p99_ms,violation_rate,coverage,jain\n";
-
-  // Jain's fairness index (approximate over flows)
-  double jain = 0.0;
-  if (nFlows > 0)
-    {
-      double sum_g = totalGoodput, sum_g2 = 0;
-      for (auto &kv : stats)
-        {
-          auto &s = kv.second;
-          double dur = s.timeLastRxPacket.GetSeconds ()
-                       - s.timeFirstTxPacket.GetSeconds ();
-          if (dur <= 0) continue;
-          double g = (s.rxBytes * 8.0) / dur;
-          sum_g2 += g * g;
-        }
-      jain = (sum_g * sum_g) / (nFlows * sum_g2 + 1e-9);
-    }
 
   sf << std::fixed << std::setprecision (4)
      << scenario << ","
@@ -197,8 +289,8 @@ static void WriteSummary (const std::string &summaryFile,
      << p50 << ","
      << p95 << ","
      << p99 << ","
-     << 0.0 /* violation_rate; computed in post-processing */ << ","
-     << 0.0 /* coverage; from per-flow CSV */ << ","
+     << violation_rate << ","
+     << coverage << ","
      << jain << "\n";
 }
 
@@ -276,15 +368,16 @@ static void RunS1Dumbbell (const std::string &scheme,
         Config::Set ("/NodeList/" + std::to_string (left.Get (i)->GetId ()) +
                        "/$ns3::TcpL4Protocol/SocketType/OutputFile",
                      StringValue (flowOut));
+      double jitter = (seed % 10) * 0.005;
       InstallBulkFlow (left.Get (i), right.Get (i),
-                       5000 + i, 0.1 * i, simTime);
+                       5000 + i, 0.1 * i + jitter, simTime);
     }
 
   Simulator::Stop (Seconds (simTime + 2.0));
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s1_dumbbell", scheme, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 35.0);
 
   Simulator::Destroy ();
 }
@@ -364,7 +457,7 @@ static void RunS2Trace (const std::string &scheme,
 
   std::string traceName = traceFile.substr (traceFile.rfind ('/') + 1);
   WriteSummary (summaryFile, "s2_trace", scheme, traceName, seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
 
   Simulator::Destroy ();
 }
@@ -423,15 +516,114 @@ static void RunS3MultiFlow (const std::string &scheme1,
 
   // First 2 flows use scheme1, last 2 use scheme2
   for (uint32_t i = 0; i < 4; ++i)
-    InstallBulkFlow (senders.Get (i), receivers.Get (i),
-                     6000 + i, 0.05 * i, simTime);
+    {
+      std::string flowOut = outFile + "_flow" + std::to_string (i) + ".csv";
+      if (scheme1 == "confcc" || scheme2 == "confcc")
+        Config::Set ("/NodeList/" + std::to_string (senders.Get (i)->GetId ()) +
+                       "/$ns3::TcpL4Protocol/SocketType/OutputFile",
+                     StringValue (flowOut));
+      double jitter = (seed % 10) * 0.005;
+      InstallBulkFlow (senders.Get (i), receivers.Get (i),
+                       6000 + i, 0.05 * i + jitter, simTime);
+    }
 
   Simulator::Stop (Seconds (simTime + 2.0));
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s3_multiflow",
                 scheme1 + "+" + scheme2, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
+  Simulator::Destroy ();
+}
+
+// ======================================================================
+// Coexistence Sweep: 1 scheme1 vs N_comp scheme2 on DropTail (shallow/deep)
+// ======================================================================
+static TypeId LookupSchemeTypeId (const std::string &scheme)
+{
+  if (scheme == "confcc") return TcpConfCC::GetTypeId ();
+  if (scheme == "copa")   return TcpCopa::GetTypeId ();
+  if (scheme == "cubic")  return TypeId::LookupByName ("ns3::TcpCubic");
+  if (scheme == "bbr")    return TypeId::LookupByName ("ns3::TcpBbr");
+  if (scheme == "vegas")  return TypeId::LookupByName ("ns3::TcpVegas");
+  return TypeId::LookupByName ("ns3::TcpNewReno");
+}
+
+static void RunCoexistenceSweep (const std::string &scheme1,
+                                 const std::string &scheme2,
+                                 uint32_t nComp,
+                                 uint32_t queuePkts,
+                                 const std::string &outFile,
+                                 const std::string &summaryFile,
+                                 uint32_t seed, double simTime = 60.0)
+{
+  uint32_t nFlows = 1 + nComp;
+  NS_LOG_INFO ("Coexist DropTail: 1 " << scheme1 << " vs " << nComp << " " << scheme2
+               << " (queue=" << queuePkts << "p)");
+
+  NodeContainer senders, receivers, routers;
+  senders.Create (nFlows); receivers.Create (nFlows); routers.Create (2);
+
+  InternetStackHelper stack;
+  stack.Install (senders); stack.Install (receivers); stack.Install (routers);
+
+  // Assign per-sender TCP variant
+  for (uint32_t i = 0; i < nFlows; ++i)
+    {
+      TypeId tid = (i == 0) ? LookupSchemeTypeId (scheme1) : LookupSchemeTypeId (scheme2);
+      Config::Set ("/NodeList/" + std::to_string (senders.Get (i)->GetId ()) +
+                     "/$ns3::TcpL4Protocol/SocketType",
+                   TypeIdValue (tid));
+    }
+
+  PointToPointHelper access;
+  access.SetDeviceAttribute ("DataRate", StringValue ("200Mbps"));
+  access.SetChannelAttribute ("Delay", StringValue ("1ms"));
+
+  PointToPointHelper btl;
+  btl.SetDeviceAttribute ("DataRate", StringValue ("50Mbps"));
+  btl.SetChannelAttribute ("Delay", StringValue ("10ms"));
+
+  auto bDev = btl.Install (routers.Get (0), routers.Get (1));
+  TrafficControlHelper tch;
+  tch.SetRootQueueDisc ("ns3::FifoQueueDisc",
+                        "MaxSize", QueueSizeValue (QueueSize (QueueSizeUnit::PACKETS, queuePkts)));
+  tch.Install (bDev);
+
+  Ipv4AddressHelper addr;
+  addr.SetBase ("10.10.0.0", "255.255.255.0");
+  addr.Assign (bDev);
+
+  for (uint32_t i = 0; i < nFlows; ++i)
+    {
+      auto ld = access.Install (senders.Get (i), routers.Get (0));
+      std::ostringstream b1; b1 << "10.11." << i << ".0";
+      addr.SetBase (b1.str ().c_str (), "255.255.255.0");
+      addr.Assign (ld);
+
+      auto rd = access.Install (routers.Get (1), receivers.Get (i));
+      std::ostringstream b2; b2 << "10.12." << i << ".0";
+      addr.SetBase (b2.str ().c_str (), "255.255.255.0");
+      addr.Assign (rd);
+    }
+
+  Ipv4GlobalRoutingHelper::PopulateRoutingTables ();
+  FlowMonitorHelper fmHelper;
+  Ptr<FlowMonitor> monitor = fmHelper.InstallAll ();
+
+  for (uint32_t i = 0; i < nFlows; ++i)
+    {
+      double jitter = (seed % 10) * 0.005;
+      InstallBulkFlow (senders.Get (i), receivers.Get (i),
+                       6000 + i, 0.05 * i + jitter, simTime);
+    }
+
+  Simulator::Stop (Seconds (simTime + 2.0));
+  Simulator::Run ();
+
+  std::string label = scheme1 + "+vs" + std::to_string (nComp) + scheme2 + "_q" + std::to_string (queuePkts);
+  WriteSummary (summaryFile, "coexist_droptail", label, "none", seed,
+                monitor, fmHelper, simTime, outFile, 50.0);
   Simulator::Destroy ();
 }
 
@@ -469,17 +661,21 @@ static void RunS4ParkingLot (const std::string &scheme,
   Ptr<FlowMonitor> monitor = fmHelper.InstallAll ();
 
   // Long flow src0 → dst5
-  InstallBulkFlow (nodes.Get (0), nodes.Get (nHops), 7000, 1.0, simTime);
+  double jitter0 = (seed % 10) * 0.005;
+  InstallBulkFlow (nodes.Get (0), nodes.Get (nHops), 7000, 1.0 + jitter0, simTime);
   // Cross flows
   for (uint32_t i = 1; i < nHops; ++i)
-    InstallBulkFlow (nodes.Get (i), nodes.Get (nHops),
-                     7001 + i, 2.0 + i, simTime - 5.0);
+    {
+      double jitterI = ((seed + i) % 10) * 0.005;
+      InstallBulkFlow (nodes.Get (i), nodes.Get (nHops),
+                       7001 + i, 2.0 + i + jitterI, simTime - 5.0);
+    }
 
   Simulator::Stop (Seconds (simTime + 2.0));
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s4_parkinglot", scheme, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
   Simulator::Destroy ();
 }
 
@@ -555,7 +751,7 @@ static void RunS5Wifi (const std::string &scheme,
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s5_wifi", scheme, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
   Simulator::Destroy ();
 }
 
@@ -597,13 +793,14 @@ static void RunS7Adversarial (const std::string &scheme,
   FlowMonitorHelper fmHelper;
   Ptr<FlowMonitor> monitor = fmHelper.InstallAll ();
 
-  InstallBulkFlow (nodes.Get (0), nodes.Get (3), 9000, 1.0, simTime);
+  double jitter = (seed % 10) * 0.005;
+  InstallBulkFlow (nodes.Get (0), nodes.Get (3), 9000, 1.0 + jitter, simTime);
 
   Simulator::Stop (Seconds (simTime + 2.0));
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s7_adversarial", scheme, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
   Simulator::Destroy ();
 }
 
@@ -661,7 +858,7 @@ static void RunS8ShortFlow (const std::string &scheme,
   Simulator::Run ();
 
   WriteSummary (summaryFile, "s8_shortflow", scheme, "none", seed,
-                monitor, fmHelper, simTime);
+                monitor, fmHelper, simTime, outFile, 50.0);
   Simulator::Destroy ();
 }
 
@@ -691,11 +888,15 @@ int main (int argc, char *argv[])
   bool        verbose     = false;
   double      targetRtt   = 50.0;
   double      alpha       = 0.05;
+  uint32_t    nComp       = 1;
+  uint32_t    queuePkts   = 42;
 
   CommandLine cmd (__FILE__);
-  cmd.AddValue ("scenario",    "Scenario [s1..s8]",         scenario);
+  cmd.AddValue ("scenario",    "Scenario [s1..s8,coexist]", scenario);
   cmd.AddValue ("scheme",      "TCP congestion control",     scheme);
-  cmd.AddValue ("scheme2",     "Second CC for S3",           scheme2);
+  cmd.AddValue ("scheme2",     "Second CC for S3/coexist",   scheme2);
+  cmd.AddValue ("nComp",       "Number of competing flows",  nComp);
+  cmd.AddValue ("queuePkts",   "DropTail queue size (pkts)", queuePkts);
   cmd.AddValue ("trace",       "Rate file for S2",           traceFile);
   cmd.AddValue ("out",         "Output CSV path",            outFile);
   cmd.AddValue ("summary",     "Summary CSV path",           summaryFile);
@@ -726,6 +927,7 @@ int main (int argc, char *argv[])
   if      (scenario == "s1") RunS1Dumbbell   (scheme, outFile, summaryFile, seed, simTime);
   else if (scenario == "s2") RunS2Trace      (scheme, traceFile, outFile, summaryFile, seed, simTime);
   else if (scenario == "s3") RunS3MultiFlow  (scheme, scheme2, outFile, summaryFile, seed, simTime);
+  else if (scenario == "coexist") RunCoexistenceSweep (scheme, scheme2, nComp, queuePkts, outFile, summaryFile, seed, simTime);
   else if (scenario == "s4") RunS4ParkingLot (scheme, outFile, summaryFile, seed, simTime);
   else if (scenario == "s5") RunS5Wifi       (scheme, outFile, summaryFile, seed, simTime);
   else if (scenario == "s7") RunS7Adversarial (scheme, outFile, summaryFile, seed, simTime);

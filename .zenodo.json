@@ -1,0 +1,26 @@
+{
+  "title": "ConfCC: Conformal Congestion Control with Distribution-Free Delay Bounds and Queue Stability in Modern Transport Networks",
+  "upload_type": "software",
+  "publication_date": "2026-11-05",
+  "creators": [
+    {
+      "name": "Chandel, Vishal",
+      "affiliation": "Department of Computer Science and Engineering, Jawaharlal Nehru Government Engineering College (JNGEC), Sundernagar, Mandi, Himachal Pradesh 175018, India",
+      "orcid": "0009-0006-0552-8551"
+    }
+  ],
+  "description": "Official research release artifacts, ns-3 full-stack C++ implementation, bare-metal Linux kernel eBPF module, discrete-event Python simulators, and empirical cellular/satellite trace validation datasets for ConfCC.",
+  "access_right": "open",
+  "license": "MIT",
+  "keywords": [
+    "Congestion Control",
+    "Conformal Prediction",
+    "Adaptive Conformal Inference",
+    "Bounded Tail Delay",
+    "5G Cellular Networks",
+    "LEO Satellite Networks",
+    "eBPF"
+  ],
+  "version": "v2.0.0",
+  "doi": "10.5281/zenodo.23609834"
+}

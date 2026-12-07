@@ -143,6 +143,9 @@ private:
   Time     m_lastEpochTime;
   double   m_targetDelayOffsetMs; // offset above minRTT (ms)
   double   m_minRttMs;            // tracked minimum RTT (ms)
+  double   m_epochMinRttMs;       // min RTT observed within current window
+  double   m_bgQueueEstMs;        // estimated standing background queue (ms)
+  uint32_t m_epochCount;          // epoch counter for background queue reset
 
   // ----- CSV logging -----
   std::string m_outFile;
@@ -194,6 +197,47 @@ private:
   Time     m_lastEpochTime;
   double   m_targetDelayOffsetMs;
   double   m_minRttMs;
+};
+
+/**
+ * \brief Copa (Arun & Balakrishnan, NSDI 2018) baseline for ns-3.
+ *
+ * Implements Copa's target rate lambda_target = 1 / (delta * d_q) with
+ * standing RTT over min(RTT, 10s) and velocity scaling v.
+ */
+class TcpCopa : public TcpCongestionOps
+{
+public:
+  static TypeId GetTypeId ();
+  TcpCopa ();
+  TcpCopa (const TcpCopa &sock);
+  ~TcpCopa () override = default;
+
+  std::string GetName () const override { return "TcpCopa"; }
+
+  void Init (Ptr<TcpSocketState> tcb) override;
+  void PktsAcked (Ptr<TcpSocketState> tcb,
+                  uint32_t segmentsAcked,
+                  const Time &rtt) override;
+  void IncreaseWindow (Ptr<TcpSocketState> tcb,
+                       uint32_t segmentsAcked) override;
+  uint32_t GetSsThresh (Ptr<const TcpSocketState> tcb,
+                        uint32_t bytesInFlight) override;
+  void CongestionStateSet (Ptr<TcpSocketState> tcb,
+                           const TcpSocketState::TcpCongState_t newState) override;
+  Ptr<TcpCongestionOps> Fork () override;
+
+private:
+  double   m_delta;
+  double   m_minRttMs;
+  double   m_standingRttMs;
+  double   m_lastRttMs;
+  double   m_velocity;
+  int      m_lastDir;
+  uint32_t m_sameDirEpochs;
+  uint32_t m_bytesAckedEpoch;
+  Time     m_lastEpochTime;
+  bool     m_inSlowStart;
 };
 
 } // namespace ns3

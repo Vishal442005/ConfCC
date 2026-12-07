@@ -1,0 +1,33 @@
+\begin{table}[t]
+\centering
+\caption{ConfCC vs.\ baselines: mean goodput (Mbps) and p95 RTT (ms) across scenarios (30 seeds, 95\% CI in parentheses).}
+\label{tab:confcc-main}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+Scenario & \textbf{ConfCC (ACI)} & \textbf{CUBIC} & \textbf{BBR} & \textbf{Vegas} & \textbf{NewReno} \\
+\midrule
+\multicolumn{6}{l}{\textit{Goodput (Mbps)}} \\
+\midrule
+S1: Dumbbell & 20.3 (0.0) & \textbf{20.7 (0.0)} & 20.1 (0.1) & 20.3 (0.0) & 20.7 (0.0) \\
+S2: Trace-driven & 7.0 (0.4) & \textbf{9.5 (0.4)} & 9.2 (0.4) & 3.9 (0.1) & 9.3 (0.3) \\
+S3: Multi-flow$^*$ & 20.4 (0.0) & \textbf{20.6 (0.0)} & 20.3 (0.1) & 20.4 (0.0) & 20.6 (0.0) \\
+S4: Parking-lot & \textbf{28.9 (0.0)} & 24.9 (0.0) & 22.5 (0.1) & 21.9 (0.0) & 23.3 (0.0) \\
+S5: Wi-Fi & \textbf{49.1 (0.5)} & 46.8 (0.4) & 44.2 (0.6) & 43.3 (0.2) & 47.4 (0.4) \\
+S7: Adversarial & 15.1 (0.0) & \textbf{18.8 (0.0)} & 2.4 (0.1) & 5.8 (0.0) & 18.6 (0.0) \\
+S8: Short-flow & \textbf{91.6 (0.0)} & \textbf{91.6 (0.0)} & 90.5 (0.0) & 58.1 (0.0) & 87.3 (0.0) \\
+\midrule
+\multicolumn{6}{l}{\textit{p95 RTT (ms)}} \\
+\midrule
+S1: Dumbbell & 33 (0) & 349 (0) & 150 (25) & \textbf{31 (0)} & 139 (0) \\
+S2: Trace-driven & 66 (0) & 292 (50) & 171 (46) & \textbf{64 (1)} & 294 (88) \\
+S3: Multi-flow$^*$ & 36 (0) & 133 (0) & 96 (3) & \textbf{22 (0)} & 131 (0) \\
+S4: Parking-lot & 43 (0) & 144 (0) & 106 (1) & \textbf{34 (0)} & 149 (0) \\
+S5: Wi-Fi & 20 (0) & 204 (6) & 39 (2) & \textbf{14 (1)} & 166 (20) \\
+S7: Adversarial & 56 (0) & 152 (0) & 120 (6) & \textbf{48 (0)} & 163 (0) \\
+S8: Short-flow & 21 (0) & 54 (0) & 46 (0) & \textbf{14 (0)} & 63 (0) \\
+\bottomrule
+\multicolumn{6}{l}{\footnotesize $^*$In S3 (Multi-flow), metrics report aggregate bottleneck goodput and mean tail latency;} \\
+\multicolumn{6}{l}{\footnotesize inter-flow fairness is detailed in \Cref{fig:fairness}.} \\
+\end{tabular}}
+\end{table}

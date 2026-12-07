@@ -96,27 +96,58 @@ class ConfCC(Controller):
         window: int = 500,
         init_cwnd: float = 10.0,
         max_cwnd: float = 1000.0,
+        target_delay_offset_ms: float = 15.0,
+        **kwargs,
     ):
         self.target_rtt_ms = target_rtt_ms
         self.max_cwnd = max_cwnd
         self.cwnd = init_cwnd
+        self.target_delay_offset_ms = target_delay_offset_ms
         self._ewma = EWMAPredictor(gamma=gamma, init_rtt=target_rtt_ms)
         self._aci  = ACIBoundsTracker(alpha=alpha, eta=eta, window=window)
+
+        # RTT-epoch pacing state (matching ns-3 tcp-confcc.cc)
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
+
         # Logging
         self._log: List[dict] = []
 
     def on_ack(self, rtt_ms: float, capacity_mbps: float, t_ms: float) -> float:
         y_hat = self._ewma.predict()
-        ub = self._aci.compute_upper(self._ewma.predict())
+        ub = self._aci.compute_upper(y_hat)
 
-        # Window control law:
-        # Below target delay: grow cwnd (+1 packet per RTT epoch -> +1/cwnd per ACK)
-        # Above target delay: multiplicative delay reduction
-        if ub <= self.target_rtt_ms:
-            self.cwnd = float(np.clip(self.cwnd + 1.0 / max(1.0, self.cwnd), 1.0, self.max_cwnd))
-        else:
-            ratio = self.target_rtt_ms / max(ub, 1.0)
-            self.cwnd = float(np.clip(self.cwnd * ratio, 1.0, self.max_cwnd))
+        # Track minimum RTT
+        if rtt_ms > 0:
+            self._min_rtt_ms = min(self._min_rtt_ms, rtt_ms)
+
+        # Pacing: accumulate acked bytes/packets for RTT epoch pacing
+        self._bytes_acked_epoch += 1.0  # 1 packet acked
+        min_interval = 0.8 * max(10.0, rtt_ms)
+
+        # Perform window adjustment once per RTT epoch (or when acked packets >= cwnd)
+        if self._bytes_acked_epoch >= self.cwnd or (t_ms - self._last_epoch_t) >= min_interval:
+            self._bytes_acked_epoch = 0.0
+            self._last_epoch_t = t_ms
+
+            # Compute dynamic delay target: base propagation delay + bounded queue margin
+            eff_target = self.target_rtt_ms
+            if self._min_rtt_ms > 0.0 and self._min_rtt_ms < 1e8:
+                eff_target = max(self.target_rtt_ms, self._min_rtt_ms + self.target_delay_offset_ms)
+
+            ratio = eff_target / max(1.0, ub)
+
+            if ratio >= 1.0:
+                # Conformal upper bound is under delay target: safe to probe bandwidth.
+                # Additive increase scaled by headroom: (ratio - 1.0) bonus up to 2 segments.
+                bonus = min(2.0, (ratio - 1.0) * 2.0)
+                self.cwnd = min(self.max_cwnd, self.cwnd + 1.0 + bonus)
+            else:
+                # Conformal upper bound exceeds target: gentle multiplicative backoff per RTT
+                # Clamp decrement so window never drops by more than 15% in a single RTT
+                backoff = float(np.clip(ratio, 0.85, 0.98))
+                self.cwnd = max(2.0, self.cwnd * backoff)
 
         # Update state
         self._aci.update(rtt_ms, y_hat)
@@ -138,6 +169,9 @@ class ConfCC(Controller):
 
     def reset(self):
         self.cwnd = 10.0
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
         self._ewma.reset(self.target_rtt_ms)
         self._aci.reset()
         self._log.clear()
@@ -384,21 +418,44 @@ class DelayTargetNoACI(Controller):
 
     def __init__(self, target_rtt_ms: float = 50.0, gamma: float = 0.1,
                  margin_ms: float = 10.0, init_cwnd: float = 10.0,
-                 max_cwnd: float = 1000.0):
+                 max_cwnd: float = 1000.0, target_delay_offset_ms: float = 15.0,
+                 **kwargs):
         self.target_rtt_ms = target_rtt_ms
         self.max_cwnd = max_cwnd
         self.cwnd = init_cwnd
+        self.target_delay_offset_ms = target_delay_offset_ms
         self._ewma = EWMAPredictor(gamma=gamma, init_rtt=target_rtt_ms)
         self._pred = FixedQuantilePredictor(margin_ms=margin_ms)
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
 
     def on_ack(self, rtt_ms: float, capacity_mbps: float, t_ms: float) -> float:
         y_hat = self._ewma.predict()
         ub = self._pred.compute_upper(y_hat)
-        if ub <= self.target_rtt_ms:
-            self.cwnd = float(np.clip(self.cwnd + 1.0 / max(1.0, self.cwnd), 1.0, self.max_cwnd))
-        else:
-            ratio = self.target_rtt_ms / max(ub, 1.0)
-            self.cwnd = float(np.clip(self.cwnd * ratio, 1.0, self.max_cwnd))
+
+        if rtt_ms > 0:
+            self._min_rtt_ms = min(self._min_rtt_ms, rtt_ms)
+
+        self._bytes_acked_epoch += 1.0
+        min_interval = 0.8 * max(10.0, rtt_ms)
+
+        if self._bytes_acked_epoch >= self.cwnd or (t_ms - self._last_epoch_t) >= min_interval:
+            self._bytes_acked_epoch = 0.0
+            self._last_epoch_t = t_ms
+
+            eff_target = self.target_rtt_ms
+            if self._min_rtt_ms > 0.0 and self._min_rtt_ms < 1e8:
+                eff_target = max(self.target_rtt_ms, self._min_rtt_ms + self.target_delay_offset_ms)
+
+            ratio = eff_target / max(1.0, ub)
+            if ratio >= 1.0:
+                bonus = min(2.0, (ratio - 1.0) * 2.0)
+                self.cwnd = min(self.max_cwnd, self.cwnd + 1.0 + bonus)
+            else:
+                backoff = float(np.clip(ratio, 0.85, 0.98))
+                self.cwnd = max(2.0, self.cwnd * backoff)
+
         self._ewma.update(rtt_ms)
         return self.cwnd
 
@@ -408,6 +465,9 @@ class DelayTargetNoACI(Controller):
 
     def reset(self):
         self.cwnd = 10.0
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
         self._ewma.reset(self.target_rtt_ms)
 
 
@@ -425,23 +485,46 @@ class SplitConformalCC(Controller):
 
     def __init__(self, target_rtt_ms: float = 50.0, alpha: float = 0.05,
                  window: int = 200, gamma: float = 0.1, init_cwnd: float = 10.0,
-                 max_cwnd: float = 1000.0, **kwargs):
+                 max_cwnd: float = 1000.0, target_delay_offset_ms: float = 15.0,
+                 **kwargs):
         self.target_rtt_ms = target_rtt_ms
         self.max_cwnd = max_cwnd
         self.cwnd = init_cwnd
         self.alpha = alpha
+        self.target_delay_offset_ms = target_delay_offset_ms
         self._ewma = EWMAPredictor(gamma=gamma, init_rtt=target_rtt_ms)
         self._pred = SplitConformalPredictor(alpha=alpha, calib_window=window)
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
 
     def on_ack(self, rtt_ms: float, capacity_mbps: float, t_ms: float) -> float:
         y_hat = self._ewma.predict()
         self._pred.add_calibration(rtt_ms, y_hat)
         ub = self._pred.compute_upper(y_hat)
-        if ub <= self.target_rtt_ms:
-            self.cwnd = float(np.clip(self.cwnd + 1.0 / max(1.0, self.cwnd), 1.0, self.max_cwnd))
-        else:
-            ratio = self.target_rtt_ms / max(ub, 1.0)
-            self.cwnd = float(np.clip(self.cwnd * ratio, 1.0, self.max_cwnd))
+
+        if rtt_ms > 0:
+            self._min_rtt_ms = min(self._min_rtt_ms, rtt_ms)
+
+        self._bytes_acked_epoch += 1.0
+        min_interval = 0.8 * max(10.0, rtt_ms)
+
+        if self._bytes_acked_epoch >= self.cwnd or (t_ms - self._last_epoch_t) >= min_interval:
+            self._bytes_acked_epoch = 0.0
+            self._last_epoch_t = t_ms
+
+            eff_target = self.target_rtt_ms
+            if self._min_rtt_ms > 0.0 and self._min_rtt_ms < 1e8:
+                eff_target = max(self.target_rtt_ms, self._min_rtt_ms + self.target_delay_offset_ms)
+
+            ratio = eff_target / max(1.0, ub)
+            if ratio >= 1.0:
+                bonus = min(2.0, (ratio - 1.0) * 2.0)
+                self.cwnd = min(self.max_cwnd, self.cwnd + 1.0 + bonus)
+            else:
+                backoff = float(np.clip(ratio, 0.85, 0.98))
+                self.cwnd = max(2.0, self.cwnd * backoff)
+
         self._ewma.update(rtt_ms)
         return self.cwnd
 
@@ -451,6 +534,9 @@ class SplitConformalCC(Controller):
 
     def reset(self):
         self.cwnd = 10.0
+        self._min_rtt_ms = float("inf")
+        self._bytes_acked_epoch = 0.0
+        self._last_epoch_t = 0.0
         self._ewma.reset(self.target_rtt_ms)
         self._pred.reset()
 

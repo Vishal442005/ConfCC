@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this software, simulation models, or research paper artifacts, please cite it as below."
+authors:
+  - family-names: "Chandel"
+    given-names: "Vishal"
+    orcid: "https://orcid.org/0009-0006-0552-8551"
+    affiliation: "Jawaharlal Nehru Government Engineering College (JNGEC), Sundernagar, India"
+    email: "vishalchandel@jngec.ac.in"
+title: "ConfCC: Conformal Congestion Control with Distribution-Free Delay Bounds and Queue Stability in Modern Transport Networks"
+version: v2.0.0
+doi: 10.5281/zenodo.23609834
+date-released: 2026-11-05
+url: "https://github.com/Vishal442005/ConfCC"
+repository-code: "https://github.com/Vishal442005/ConfCC"
+license: MIT
+keywords:
+  - congestion-control
+  - conformal-prediction
+  - adaptive-conformal-inference
+  - delay-bounding
+  - mobile-computing
+  - 5g-cellular
+  - leo-satellite
+  - starlink
+  - linux-kernel
+  - ebpf

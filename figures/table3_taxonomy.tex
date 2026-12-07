@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Taxonomy and Theoretical Feature Comparison Across Modern Congestion Control Protocols.}
+\label{tab:taxonomy}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+\textbf{Protocol} & \textbf{Control Metric} & \textbf{Delay Guarantee} & \textbf{Wireless Jitter} & \textbf{DropTail Coexistence} & \textbf{Complexity / ACK} & \textbf{State Memory} \\
+\midrule
+\textbf{CUBIC}~\cite{ha2008cubic} & Packet Loss & None (Bufferbloat) & Heuristic & Dominates (Aggressive) & $\mathcal{O}(1)$ & $<0.5$ KB \\
+\textbf{BBRv2}~\cite{spang2020bbrv2} & Bandwidth / $R_0$ & Heuristic & Probe Cycles & Moderate Sharing & $\mathcal{O}(1)$ & $\approx 1.2$ KB \\
+\textbf{TCP Vegas}~\cite{brakmo1995tcp} & Queue Delay & Heuristic & Collapses & Starves & $\mathcal{O}(1)$ & $<0.5$ KB \\
+\textbf{Copa}~\cite{arun2018copa} & Rate $\propto 1/(\delta q)$ & Parameterized & Sensitive to $\delta$ & Moderate (Comp. Mode) & $\mathcal{O}(1)$ & $<0.5$ KB \\
+\textbf{PCC Vivace}~\cite{dong2018pcc} & Utility Gradient & None & Online Tuning & Competitive & $\mathcal{O}(K)$ & $\approx 3.5$ KB \\
+\midrule
+\textbf{ConfCC (Ours)} & \textbf{Conformal Quantile} & \textbf{Finite-Sample $(1-\alpha)$} & \textbf{ACI Quantile Tracking} & \textbf{Adaptive Bounded Floor} & $\mathcal{O}(1)$ Quickselect & $\mathbf{2.0}$ \textbf{KB} \\
+\bottomrule
+\end{tabular}}
+\end{table}
